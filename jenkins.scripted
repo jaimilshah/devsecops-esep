@@ -1,0 +1,70 @@
+// Scripted pipeline - same stages as Jenkinsfile, written in Groovy
+properties([
+    parameters([
+        choice(name: 'FAIL_STAGE', choices: ['None', 'Build', 'Test', 'Deploy'],
+               description: 'Deliberately fail a stage'),
+        string(name: 'DEPLOY_DIR', defaultValue: 'C:\\Users\\Public\\portfolio-deploy',
+               description: 'Folder the site is published to')
+    ]),
+    buildDiscarder(logRotator(numToKeepStr: '10'))
+])
+
+node {
+    try {
+        timeout(time: 15, unit: 'MINUTES') {
+            timestamps {
+
+                stage('Checkout') {
+                    git url: 'https://github.com/jaimilshah/devops-portfolio-website', branch: 'main'
+                }
+
+                stage('Build') {
+                    if (fileExists('package.json')) {
+                        bat 'call npm ci && call npm run build'
+                    } else {
+                        bat '''
+                            if not exist dist mkdir dist
+                            xcopy /I /Y /Q *.html dist >nul
+                            xcopy /I /Y /Q *.css dist >nul
+                            if exist css    xcopy /E /I /Y /Q css    dist\\css    >nul
+                            if exist js     xcopy /E /I /Y /Q js     dist\\js     >nul
+                            if exist images xcopy /E /I /Y /Q images dist\\images >nul
+                        '''
+                    }
+                    if (params.FAIL_STAGE == 'Build') { error 'Simulated build failure' }
+                }
+
+                stage('Test') {
+                    if (fileExists('package.json')) {
+                        bat 'call npm test --if-present'
+                    } else if (!fileExists('dist/index.html')) {
+                        error 'dist/index.html missing'
+                    }
+                    if (params.FAIL_STAGE == 'Test') { error 'Simulated test failure' }
+                }
+
+                stage('Deploy') {
+                    if (env.BRANCH_NAME && env.BRANCH_NAME != 'main') {
+                        echo "Skipping deploy on branch ${env.BRANCH_NAME}"
+                    } else {
+                        if (params.FAIL_STAGE == 'Deploy') { error 'Simulated deploy failure' }
+                        bat """
+                            robocopy dist "${params.DEPLOY_DIR ?: 'C:\\Users\\Public\\portfolio-deploy'}" /MIR /NFL /NDL /NJH /NJS
+                            if %ERRORLEVEL% GEQ 8 exit /b 1
+                            exit /b 0
+                        """
+                    }
+                }
+            }
+        }
+        currentBuild.result = 'SUCCESS'
+        echo 'SUCCESS: portfolio built, tested and deployed.'
+    } catch (err) {
+        // Scripted pipelines have no post{} - failure handling is plain try/catch
+        currentBuild.result = 'FAILURE'
+        echo "FAILURE: ${err.message}"
+        throw err                       // rethrow so Jenkins marks the build red
+    } finally {
+        archiveArtifacts artifacts: 'dist/**', allowEmptyArchive: true
+    }
+}
